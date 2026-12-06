@@ -9,9 +9,9 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from dotenv import load_dotenv
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from database import init_db, async_session
-from models import Student, Lesson, LessonSlot, Homework, HomeworkMedia, HomeworkDone
+from models import Student, Lesson, LessonSlot, Homework, HomeworkMedia, HomeworkDone, HomeworkTarget
 from scheduler import start_scheduler, now_msk
 from texts import *
 from keyboards import *
@@ -25,7 +25,7 @@ URL = os.getenv("WEBHOOK_URL", "http://localhost").rstrip("/")
 PATH = "/webhook"
 SECRET = "my-secret-token"
 HOST = "0.0.0.0"
-PORT = int(os.getenv("PORT", 8080))
+PORT = int(os.getenv("SERVER_PORT", os.getenv("PORT", 8080)))
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
@@ -647,11 +647,9 @@ async def resch_apply(message: types.Message, state: FSMContext):
                 except Exception: pass
     await message.answer("✅ Перенесено!", reply_markup=main_menu_teacher()); await state.clear()
 
-# УЧЕНИК ЖМЕТ "ПЕРЕНЕСТИ" -> СРАЗУ ОТКРЫВАЕТСЯ КАЛЕНДАРЬ
 @dp.callback_query(lambda c: c.data == "transfer:click")
 async def cb_transfer_click(callback: CallbackQuery):
     await callback.answer()
-    # Сразу перенаправляем на выбор слота из календаря
     await cb_transfer_ask_slot(callback)
 
 @dp.callback_query(lambda c: c.data == "transfer:ask_slot")
@@ -953,13 +951,57 @@ async def hw_deadline(message: types.Message, state: FSMContext):
     if txt != "-":
         try: deadline = datetime.strptime(txt, "%d.%m.%Y")
         except ValueError: return await message.answer("Неверный формат. Пример: 25.10.2026 или «-»")
+        
     async with async_session() as session:
         hw = Homework(title=data["title"], text=data.get("text", "Без описания"), target_student_id=None, deadline=deadline)
         session.add(hw); await session.flush()
         for m_type, m_id, c_id in data.get("media_list", []):
             session.add(HomeworkMedia(homework_id=hw.id, media_type=m_type, media_id=m_id, chat_id=c_id))
         await session.commit()
-    await message.answer("✅ ДЗ создано и сохранено как «Общее»!", reply_markup=hw_menu_teacher()); await state.clear()
+        
+        # Получаем список учеников для выбора
+        students = (await session.execute(select(Student).where(Student.tg_id != TEACHER_ID))).scalars().all()
+        hw_id = hw.id
+        hw_title = hw.title
+
+    await state.clear()
+    
+    if not students:
+        return await message.answer("✅ ДЗ создано (Общее)! Нет учеников для назначения.", reply_markup=hw_menu_teacher())
+        
+    # Спрашиваем, кому назначить
+    await message.answer(
+        f"✅ ДЗ «{hw_title}» создано!\n\n<b>Кому его назначить?</b>\n(Если никого не выберешь, оно будет доступно всем)",
+        reply_markup=hw_select_target_kb(students, hw_id),
+        parse_mode="HTML"
+    )
+
+@dp.callback_query(lambda c: c.data.startswith("hw:set_target:"))
+async def cb_hw_set_target(callback: CallbackQuery):
+    await callback.answer()
+    if not is_teacher(callback.from_user.id): return
+    _, _, target, hw_id = callback.data.split(":")
+    target_id = int(target) if target != "all" else None
+    
+    async with async_session() as session:
+        hw = await session.get(Homework, int(hw_id))
+        if hw:
+            if target_id is None:
+                await session.execute(delete(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id))
+                msg = "всем ученикам"
+            else:
+                existing = await session.execute(select(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id, HomeworkTarget.student_id == target_id))
+                if not existing.scalars().first():
+                    session.add(HomeworkTarget(homework_id=hw.id, student_id=target_id))
+                st = await session.get(Student, target_id)
+                msg = st.custom_name or st.full_name
+            
+            await session.commit()
+            await callback.message.edit_text(
+                f"✅ ДЗ «{hw.title}» назначено: <b>{msg}</b>", 
+                reply_markup=hw_menu_teacher(),
+                parse_mode="HTML"
+            )
 
 @dp.callback_query(lambda c: c.data == "hw:assign_menu")
 async def cb_hw_assign_menu(callback: CallbackQuery):
@@ -983,32 +1025,48 @@ async def cb_hw_assign_do(callback: CallbackQuery):
     await callback.answer()
     if not is_teacher(callback.from_user.id): return
     _, _, target, hw_id = callback.data.split(":")
-    target_id = None if target == "all" else int(target)
+    target_id = int(target) if target != "all" else None
+    
     async with async_session() as session:
         hw = await session.get(Homework, int(hw_id))
         if hw:
-            hw.target_student_id = target_id; await session.commit()
-            target_name = "Все ученики" if target_id is None else "Ученик"
-            if target_id:
+            if target_id is None:
+                await session.execute(delete(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id))
+                target_name = "Все ученики"
+            else:
+                existing = await session.execute(select(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id, HomeworkTarget.student_id == target_id))
+                if not existing.scalars().first():
+                    session.add(HomeworkTarget(homework_id=hw.id, student_id=target_id))
                 st = await session.get(Student, target_id)
-                if st: target_name = st.custom_name or st.full_name
-            await callback.message.edit_text(f"✅ ДЗ «{hw.title}» назначено: <b>{target_name}</b>", reply_markup=hw_menu_teacher(), parse_mode="HTML")
+                target_name = st.custom_name or st.full_name
+                
+            await session.commit()
+            await callback.message.edit_text(
+                f"✅ ДЗ «{hw.title}» назначено: <b>{target_name}</b>", 
+                reply_markup=hw_menu_teacher(), 
+                parse_mode="HTML"
+            )
 
 @dp.callback_query(lambda c: c.data == "hw:list_teacher")
 async def cb_hw_list_teacher(callback: CallbackQuery):
     await callback.answer()
-    async with async_session() as session: hws = (await session.execute(select(Homework).order_by(Homework.id.desc()))).scalars().all()
-    if not hws: return await callback.message.edit_text("Нет ДЗ.", reply_markup=hw_menu_teacher())
-    b = []
-    for hw in hws:
-        target = "Всем"
-        if hw.target_student_id:
-            async with async_session() as session:
-                st = await session.get(Student, hw.target_student_id)
-                if st: target = st.custom_name or st.full_name
-        b.append([InlineKeyboardButton(text=f"{hw.created_at.strftime('%d.%m')} — {hw.title} (для {target})", callback_data=f"hw:view_teacher:{hw.id}")])
-    b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:hw")])
-    await callback.message.edit_text("📚 Выбери ДЗ:", reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
+    async with async_session() as session:
+        hws = (await session.execute(select(Homework).order_by(Homework.id.desc()))).scalars().all()
+        if not hws: return await callback.message.edit_text("Нет ДЗ.", reply_markup=hw_menu_teacher())
+        
+        b = []
+        for hw in hws:
+            targets = (await session.execute(select(Student).join(HomeworkTarget, Student.id == HomeworkTarget.student_id).where(HomeworkTarget.homework_id == hw.id))).scalars().all()
+            
+            if not targets:
+                target_str = "Всем"
+            else:
+                target_str = ", ".join([t.custom_name or t.full_name for t in targets])
+            
+            b.append([InlineKeyboardButton(text=f"{hw.created_at.strftime('%d.%m')} — {hw.title} (для {target_str})", callback_data=f"hw:view_teacher:{hw.id}")])
+            
+        b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:hw")])
+        await callback.message.edit_text("📚 Выбери ДЗ:", reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
 
 @dp.callback_query(lambda c: c.data.startswith("hw:view_teacher:"))
 async def cb_hw_view_teacher(callback: CallbackQuery):
@@ -1056,6 +1114,7 @@ async def cb_hw_del(callback: CallbackQuery):
     async with async_session() as session:
         for d in (await session.execute(select(HomeworkDone).where(HomeworkDone.homework_id == hw_id))).scalars().all(): await session.delete(d)
         for m in (await session.execute(select(HomeworkMedia).where(HomeworkMedia.homework_id == hw_id))).scalars().all(): await session.delete(m)
+        await session.execute(delete(HomeworkTarget).where(HomeworkTarget.homework_id == hw_id))
         hw = await session.get(Homework, hw_id)
         if hw: await session.delete(hw)
         await session.commit()
@@ -1067,14 +1126,24 @@ async def cb_hw_list(callback: CallbackQuery):
     async with async_session() as session:
         st = (await session.execute(select(Student).where(Student.tg_id == callback.from_user.id))).scalar_one_or_none()
         hws = (await session.execute(select(Homework).order_by(Homework.id.desc()))).scalars().all()
-    if not hws: return await callback.message.edit_text("Пока нет ДЗ.", reply_markup=back_to_main())
-    b = []
-    for hw in hws:
-        is_for_me = (hw.target_student_id is None) or (hw.target_student_id == st.id)
-        mark = "🟢 [Для тебя] " if is_for_me else "⚪ [Общее] "
-        b.append([InlineKeyboardButton(text=f"{mark}{hw.title}", callback_data=f"hw:view:{hw.id}")])
-    b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
-    await callback.message.edit_text("📚 Выбери тему:", reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
+        if not hws: return await callback.message.edit_text("Пока нет ДЗ.", reply_markup=back_to_main())
+        
+        b = []
+        for hw in hws:
+            targets = (await session.execute(select(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id))).scalars().all()
+            target_ids = [t.student_id for t in targets]
+            
+            if len(target_ids) == 0:
+                mark = "🟢 [Для всех] "
+            elif st.id in target_ids:
+                mark = "🟢 [Для тебя] "
+            else:
+                mark = "⚪ [Для других] "
+                
+            b.append([InlineKeyboardButton(text=f"{mark}{hw.title}", callback_data=f"hw:view:{hw.id}")])
+            
+        b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
+        await callback.message.edit_text("📚 Выбери тему:", reply_markup=InlineKeyboardMarkup(inline_keyboard=b))
 
 @dp.callback_query(lambda c: c.data.startswith("hw:view:"))
 async def cb_hw_view(callback: CallbackQuery):
@@ -1088,8 +1157,10 @@ async def cb_hw_view(callback: CallbackQuery):
     if not hw: return
     text = f"📚 <b>{hw.title}</b>\n\n{hw.text}"
     if hw.deadline: text += f"\n\n📅 Дедлайн: {hw.deadline.strftime('%d.%m.%Y')}"
+    
     kb = hw_submission_keyboard(hw.id) if not done else InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Назад", callback_data="hw:list")]])
     if done: text += "\n\n✅ Вы уже выполнили это задание."
+    
     await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
     for m in media:
         try:
