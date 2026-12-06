@@ -70,3 +70,9 @@ class HomeworkDone(Base):
     student_id = Column(Integer, ForeignKey("students.id"))
 
     student = relationship("Student", back_populates="hw_done")
+class HomeworkTarget(Base):
+    __tablename__ = "homework_targets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    homework_id = Column(Integer, ForeignKey("homeworks.id"))
+    student_id = Column(Integer, ForeignKey("students.id"))
