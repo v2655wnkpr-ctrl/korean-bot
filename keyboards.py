@@ -175,3 +175,9 @@ def select_student_kb(students, action="add"):
         b.append([InlineKeyboardButton(text=name, callback_data=f"sel_stud:{action}:{s.id}")])
     b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main", icon_custom_emoji_id=E_BACK)])
     return InlineKeyboardMarkup(inline_keyboard=b)
+def hw_select_target_kb(students, hw_id):
+    b = [[InlineKeyboardButton(text="👥 Всем", callback_data=f"hw:set_target:all:{hw_id}")]]
+    for s in students: 
+        b.append([InlineKeyboardButton(text=s.custom_name or s.full_name, callback_data=f"hw:set_target:{s.id}:{hw_id}")])
+    b.append([InlineKeyboardButton(text="⬅️ Пропустить", callback_data="menu:hw")])
+    return InlineKeyboardMarkup(inline_keyboard=b)
