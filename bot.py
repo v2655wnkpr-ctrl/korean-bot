@@ -18,7 +18,7 @@ from keyboards import *
 
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-TEACHER_ID = 803167669 # ID КОРЕЙСКОГО БОТА
+TEACHER_ID = 8611242980 # ID КОРЕЙСКОГО БОТА
 if not BOT_TOKEN: raise ValueError("Не найден BOT_TOKEN")
 logging.basicConfig(level=logging.INFO)
 URL = os.getenv("WEBHOOK_URL", "http://localhost").rstrip("/")
@@ -959,7 +959,6 @@ async def hw_deadline(message: types.Message, state: FSMContext):
             session.add(HomeworkMedia(homework_id=hw.id, media_type=m_type, media_id=m_id, chat_id=c_id))
         await session.commit()
         
-        # Получаем список учеников для выбора
         students = (await session.execute(select(Student).where(Student.tg_id != TEACHER_ID))).scalars().all()
         hw_id = hw.id
         hw_title = hw.title
@@ -969,7 +968,6 @@ async def hw_deadline(message: types.Message, state: FSMContext):
     if not students:
         return await message.answer("✅ ДЗ создано (Общее)! Нет учеников для назначения.", reply_markup=hw_menu_teacher())
         
-    # Спрашиваем, кому назначить
     await message.answer(
         f"✅ ДЗ «{hw_title}» создано!\n\n<b>Кому его назначить?</b>\n(Если никого не выберешь, оно будет доступно всем)",
         reply_markup=hw_select_target_kb(students, hw_id),
@@ -1133,12 +1131,10 @@ async def cb_hw_list(callback: CallbackQuery):
             targets = (await session.execute(select(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id))).scalars().all()
             target_ids = [t.student_id for t in targets]
             
-            if len(target_ids) == 0:
-                mark = "🟢 [Для всех] "
-            elif st.id in target_ids:
+            if len(target_ids) == 0 or st.id in target_ids:
                 mark = "🟢 [Для тебя] "
             else:
-                mark = "⚪ [Для других] "
+                mark = "📚 " 
                 
             b.append([InlineKeyboardButton(text=f"{mark}{hw.title}", callback_data=f"hw:view:{hw.id}")])
             
@@ -1152,9 +1148,11 @@ async def cb_hw_view(callback: CallbackQuery):
     async with async_session() as session:
         hw = await session.get(Homework, hw_id)
         st = (await session.execute(select(Student).where(Student.tg_id == callback.from_user.id))).scalar_one_or_none()
-        done = (await session.execute(select(HomeworkDone).where(HomeworkDone.homework_id == hw_id, HomeworkDone.student_id == st.id))).scalar_one_or_none() if st else None
+        if not hw or not st: return
+
+        done = (await session.execute(select(HomeworkDone).where(HomeworkDone.homework_id == hw_id, HomeworkDone.student_id == st.id))).scalar_one_or_none()
         media = (await session.execute(select(HomeworkMedia).where(HomeworkMedia.homework_id == hw_id))).scalars().all()
-    if not hw: return
+        
     text = f"📚 <b>{hw.title}</b>\n\n{hw.text}"
     if hw.deadline: text += f"\n\n📅 Дедлайн: {hw.deadline.strftime('%d.%m.%Y')}"
     
