@@ -959,6 +959,7 @@ async def hw_deadline(message: types.Message, state: FSMContext):
             session.add(HomeworkMedia(homework_id=hw.id, media_type=m_type, media_id=m_id, chat_id=c_id))
         await session.commit()
         
+        # Получаем список учеников для выбора
         students = (await session.execute(select(Student).where(Student.tg_id != TEACHER_ID))).scalars().all()
         hw_id = hw.id
         hw_title = hw.title
@@ -968,6 +969,7 @@ async def hw_deadline(message: types.Message, state: FSMContext):
     if not students:
         return await message.answer("✅ ДЗ создано (Общее)! Нет учеников для назначения.", reply_markup=hw_menu_teacher())
         
+    # Спрашиваем, кому назначить
     await message.answer(
         f"✅ ДЗ «{hw_title}» создано!\n\n<b>Кому его назначить?</b>\n(Если никого не выберешь, оно будет доступно всем)",
         reply_markup=hw_select_target_kb(students, hw_id),
