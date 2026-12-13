@@ -34,18 +34,21 @@ def main_menu_student():
         [InlineKeyboardButton(text="Домашки", callback_data="hw:list", icon_custom_emoji_id=E_HW), InlineKeyboardButton(text="Настройки дз", callback_data="hw_rem_settings", icon_custom_emoji_id=E_HW_SETTINGS)],
         [InlineKeyboardButton(text="Часовой пояс", callback_data="menu:timezone")],
         [InlineKeyboardButton(text="Связаться", url=TEACHER_LINK, icon_custom_emoji_id=E_CONTACT), InlineKeyboardButton(text="Помощь", callback_data="menu:help", icon_custom_emoji_id=E_HELP)],
+        [InlineKeyboardButton(text="🎮 Игра", callback_data="game:menu")],
     ])
 
 def main_menu_teacher():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Добавить занятие", callback_data="menu:add", icon_custom_emoji_id=E_ADD)],
+        [InlineKeyboardButton(text="➕ Добавить занятие", callback_data="menu:add")],
+        [InlineKeyboardButton(text="Календарь", callback_data="menu:calendar"), InlineKeyboardButton(text="Слоты", callback_data="menu:slots")],
         [InlineKeyboardButton(text="Перенести", callback_data="menu:reschedule", icon_custom_emoji_id=E_RESCHED), InlineKeyboardButton(text="Удалить", callback_data="menu:delete", icon_custom_emoji_id=E_DELETE)],
         [InlineKeyboardButton(text="Все занятия", callback_data="menu:list", icon_custom_emoji_id=E_LIST), InlineKeyboardButton(text="Статистика", callback_data="menu:stats", icon_custom_emoji_id=E_STATS)],
-        [InlineKeyboardButton(text="Оплата", callback_data="menu:pay", icon_custom_emoji_id=E_PAY), InlineKeyboardButton(text="Добавить абонемент", callback_data="sp:open", icon_custom_emoji_id=E_SETPAID)],
-        [InlineKeyboardButton(text="Домашки", callback_data="menu:hw", icon_custom_emoji_id=E_HW), InlineKeyboardButton(text="Календарь", callback_data="menu:calendar", icon_custom_emoji_id=E_CALENDAR)],
-        [InlineKeyboardButton(text="Слоты", callback_data="menu:slots", icon_custom_emoji_id=E_SLOTS)],
+        [InlineKeyboardButton(text="💰 Оплата", callback_data="menu:pay"), InlineKeyboardButton(text="set_paid", callback_data="sp:open", icon_custom_emoji_id=E_SETPAID)],
         [InlineKeyboardButton(text="Найти", callback_data="menu:find", icon_custom_emoji_id=E_FIND), InlineKeyboardButton(text="Ученики", callback_data="menu:students", icon_custom_emoji_id=E_STUDENTS)],
         [InlineKeyboardButton(text="Часовой пояс", callback_data="menu:timezone")],
+        [InlineKeyboardButton(text="🎮 Слова для игры", callback_data="game:admin_menu")],
+        [InlineKeyboardButton(text="🎮 Игра", callback_data="game:menu")],
+        [InlineKeyboardButton(text="📢 Рассылка", callback_data="menu:broadcast")],
     ])
 
 def timezone_offset_keyboard():
@@ -83,10 +86,10 @@ def calendar_keyboard(year, month, days_with_lessons, free_slots_days=None, pref
 def time_picker_keyboard(selected_times=None):
     if selected_times is None: selected_times = set()
     hours = []
-    for h in range(12, 22):
+    for h in range(8, 23):
         hours.append(f"{h:02d}:00")
         hours.append(f"{h:02d}:30")
-    hours.append("22:00")
+    hours.append("23:00")
     
     b, row = [], []
     for h in hours:
@@ -100,10 +103,10 @@ def time_picker_keyboard(selected_times=None):
 
 def lesson_time_keyboard(date_str: str):
     hours = []
-    for h in range(12, 22):
+    for h in range(8, 23):
         hours.append(f"{h:02d}:00")
         hours.append(f"{h:02d}:30")
-    hours.append("22:00")
+    hours.append("23:00")
     
     b, row = [], []
     for h in hours:
@@ -175,9 +178,16 @@ def select_student_kb(students, action="add"):
         b.append([InlineKeyboardButton(text=name, callback_data=f"sel_stud:{action}:{s.id}")])
     b.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main", icon_custom_emoji_id=E_BACK)])
     return InlineKeyboardMarkup(inline_keyboard=b)
+
 def hw_select_target_kb(students, hw_id):
     b = [[InlineKeyboardButton(text="👥 Всем", callback_data=f"hw:set_target:all:{hw_id}")]]
     for s in students: 
         b.append([InlineKeyboardButton(text=s.custom_name or s.full_name, callback_data=f"hw:set_target:{s.id}:{hw_id}")])
-    b.append([InlineKeyboardButton(text="⬅️ Пропустить", callback_data="menu:hw")])
+    b.append([InlineKeyboardButton(text="⬅️ Пропустить", callback_data="menu:hw", icon_custom_emoji_id=E_BACK)])
     return InlineKeyboardMarkup(inline_keyboard=b)
+
+def student_transfer_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 Выбрать время из слотов", callback_data="transfer:ask_slot", icon_custom_emoji_id=E_CALENDAR)],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main", icon_custom_emoji_id=E_BACK)]
+    ])
