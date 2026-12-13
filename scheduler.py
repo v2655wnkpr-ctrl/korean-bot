@@ -1,27 +1,21 @@
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from database import async_session
-from models import Lesson, Student, LessonSlot, Homework, HomeworkDone
+from models import Lesson, Student, LessonSlot, Homework, HomeworkDone, HomeworkTarget
 
 TEACHER_ID = 8611242980 # ID КОРЕЙСКОГО БОТА
-LAST_HW_REMINDER_FILE = "last_hw_reminder.txt"
 
-scheduler = AsyncIOScheduler()
+scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
 
 def now_msk() -> datetime:
-    # Возвращает текущее время по Москве (UTC+3)
     return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=3)
 
 async def check_payment_reminders(bot):
-    """Проверяет остаток абонемента и напоминает об оплате (раз в день в 12:00)"""
+    """Проверяет остаток абонемента и напоминает об оплате (срабатывает раз в день в 12:00 по МСК)"""
     now = now_msk()
-    if now.hour != 12:
-        return
-
     try:
         async with async_session() as session:
             q_st = select(Student).where(
@@ -33,7 +27,7 @@ async def check_payment_reminders(bot):
             for st in students:
                 if st.last_payment_reminder:
                     days_since = (now - st.last_payment_reminder).days
-                    if days_since < 3: # Напоминаем раз в 3 дня
+                    if days_since < 3:
                         continue
                 
                 text = (
@@ -43,8 +37,9 @@ async def check_payment_reminders(bot):
                 )
                 
                 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+                # ВЕДЕМ СРАЗУ НА ТАРИФЫ
                 kb = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="💳 Перейти к оплате", callback_data="pay:single:req")]
+                    [InlineKeyboardButton(text="💳 Посмотреть тарифы и оплатить", callback_data="pay:show_tariffs:single")]
                 ])
                 
                 try:
@@ -77,7 +72,6 @@ async def check_homework_reminders(bot):
                     targets = (await session.execute(select(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id))).scalars().all()
                     target_ids = [t.student_id for t in targets]
                     
-                    # ⚠️ ТУТ ГЛАВНОЕ ИЗМЕНЕНИЕ: 
                     # Напоминание приходит ТОЛЬКО если ученик явно добавлен в список.
                     # Если список пустой (выбрали "Всем") — напоминаний не будет никому.
                     if st.id not in target_ids:
@@ -105,12 +99,10 @@ async def check_homework_reminders(bot):
         logging.error(f"Ошибка в рассылке ДЗ: {e}")
 
 async def check_lessons(bot):
-    """Проверяет занятия, напоминания, автосписание и чистит старые слоты"""
+    """Проверяет занятия, напоминания, автосписание и чистит старые слоты (каждую минуту)"""
     now = now_msk()
     try:
         async with async_session() as session:
-            
-            # --- 1. АВТОМАТИЧЕСКОЕ ЗАКРЫТИЕ ПРОСРОЧЕННЫХ СЛОТОВ ---
             q_expired_slots = select(LessonSlot).where(
                 LessonSlot.is_booked == False, 
                 LessonSlot.datetime_start < now
@@ -122,7 +114,6 @@ async def check_lessons(bot):
                     await session.delete(slot)
                 await session.commit()
 
-            # --- 2. РАБОТА С ЗАНЯТИЯМИ ---
             q = select(Lesson).where(
                 Lesson.datetime_start >= now - timedelta(hours=3),
                 Lesson.datetime_start <= now + timedelta(hours=24)
@@ -133,7 +124,6 @@ async def check_lessons(bot):
                 st = (await session.execute(select(Student).where(Student.id == lesson.student_id))).scalar_one_or_none()
                 if not st: continue
                 
-                # --- АВТОСПИСАНИЕ С АБОНЕМЕНТА ---
                 if not lesson.is_done and lesson.datetime_start < now - timedelta(hours=1):
                     lesson.is_done = True
                     balance_before = st.paid_lessons or 0
@@ -155,8 +145,6 @@ async def check_lessons(bot):
                         pass
                     continue
                 
-                # --- НАПОМИНАНИЯ О ЗАНЯТИИ ---
-                # ИСПРАВЛЕНО: используем custom_hours_before вместо lesson_reminder_hours
                 remind_hours = st.custom_hours_before if st.custom_hours_before is not None else 2
                 
                 local_lesson_time = lesson.datetime_start + timedelta(hours=st.timezone_offset)
@@ -164,7 +152,6 @@ async def check_lessons(bot):
                 
                 diff_minutes = (local_lesson_time - local_now).total_seconds() / 60
                 
-                # 1. Напоминание за N часов
                 target_minutes = remind_hours * 60
                 if (target_minutes - 1) < diff_minutes <= target_minutes:
                     text_st = (
@@ -177,9 +164,8 @@ async def check_lessons(bot):
                     except Exception:
                         pass
                         
-                # 2. Ссылка на урок за 30 минут
                 if 29 < diff_minutes <= 30:
-                    # ТУТ ТВОЯ ССЫЛКА НА КОРЕЙСКИЙ УРОК
+                    # ТУТ ТВОЯ ССЫЛКА
                     link = "https://telemost.yandex.ru/j/30468872120431"
                     
                     text_st_link = (
@@ -206,7 +192,7 @@ async def check_lessons(bot):
 
 def start_scheduler(bot):
     scheduler.add_job(check_lessons, 'interval', minutes=1, args=[bot])
-    scheduler.add_job(check_homework_reminders, 'interval', minutes=1, args=[bot])
-    scheduler.add_job(check_payment_reminders, 'interval', minutes=1, args=[bot])
+    scheduler.add_job(check_homework_reminders, 'cron', hour=18, minute=0, args=[bot])
+    scheduler.add_job(check_payment_reminders, 'cron', hour=12, minute=0, args=[bot])
     scheduler.start()
-    logging.info("Планировщик запущен")
+    logging.info("Планировщик запущен (Cron: ДЗ в 18:00, Оплата в 12:00 МСК)")
