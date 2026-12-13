@@ -57,18 +57,7 @@ async def check_payment_reminders(bot):
         logging.error(f"Ошибка в планировщике оплат: {e}")
 
 async def check_homework_reminders(bot):
-    """Проверяет невыполненные ДЗ и напоминает строго 1 раз в день в 18:00"""
-    now = now_msk()
-    if now.hour != 18:
-        return
-
-    today_str = now.strftime("%Y-%m-%d")
-    if os.path.exists(LAST_HW_REMINDER_FILE):
-        with open(LAST_HW_REMINDER_FILE, "r") as f:
-            last_date = f.read().strip()
-        if last_date == today_str:
-            return
-
+    """Проверяет невыполненные ДЗ и напоминает (срабатывает раз в день в 18:00 по МСК)"""
     try:
         async with async_session() as session:
             q_st = select(Student).where(
@@ -85,8 +74,15 @@ async def check_homework_reminders(bot):
                 
                 uncompleted = []
                 for hw in all_hws:
-                    if hw.target_student_id is not None and hw.target_student_id != st.id:
+                    targets = (await session.execute(select(HomeworkTarget).where(HomeworkTarget.homework_id == hw.id))).scalars().all()
+                    target_ids = [t.student_id for t in targets]
+                    
+                    # ⚠️ ТУТ ГЛАВНОЕ ИЗМЕНЕНИЕ: 
+                    # Напоминание приходит ТОЛЬКО если ученик явно добавлен в список.
+                    # Если список пустой (выбрали "Всем") — напоминаний не будет никому.
+                    if st.id not in target_ids:
                         continue
+                        
                     q_done = select(HomeworkDone).where(
                         HomeworkDone.homework_id == hw.id,
                         HomeworkDone.student_id == st.id
@@ -105,10 +101,6 @@ async def check_homework_reminders(bot):
                         await bot.send_message(st.tg_id, text, parse_mode="HTML")
                     except Exception as e:
                         logging.error(f"Ошибка отправки ДЗ {st.tg_id}: {e}")
-                        
-        with open(LAST_HW_REMINDER_FILE, "w") as f:
-            f.write(today_str)
-            
     except Exception as e:
         logging.error(f"Ошибка в рассылке ДЗ: {e}")
 
